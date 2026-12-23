@@ -169,25 +169,19 @@ function formatNumber(value) {
 }
 async function loadAccessToken() {
   try {
-    const response = await fetch("https://cyan.io.vn/xg79/get_token.php", {
-      method: "GET",
-    });
-    const data = await response.json();
-    if (data.success) {
-      return data.accessToken;
-    }
+    return localStorage.getItem("accessToken") || "";
   } catch (err) {
-    console.error("Lỗi khi lấy token:", err);
+    console.error("Lỗi khi đọc Access Token từ storage:", err);
   }
-  return null;
+  return "";
 }
 
 function setToken(token) {
-  fetch("https://cyan.io.vn/xg79/set_token.php", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: "token=" + encodeURIComponent(token),
-  });
+  try {
+    localStorage.setItem("accessToken", token || "");
+  } catch (err) {
+    console.error("Lỗi khi lưu Access Token vào storage:", err);
+  }
 }
 
 var MESSAGE_WS = {
@@ -211,7 +205,7 @@ var MESSAGE_WS = {
 };
 
 function sendMessageToGame(b, sid, eid) {
-  if (!b || !sid || !eid) return;
+  if (!b || !sid || !eid || system.socket?.readyState !== WebSocket.OPEN) return;
 
   let message = JSON.stringify(MESSAGE_WS.bet(b, sid, eid));
   system.setProperty("_messages", `${sid}: ${formatNumber(b)}->${eid}`);

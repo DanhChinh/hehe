@@ -1,139 +1,137 @@
-import pandas as pd
-import numpy as np
-import gc
+import os
 import joblib
-from sklearn.ensemble import RandomForestClassifier, IsolationForest
-from sklearn.model_selection import cross_val_predict, train_test_split
+import numpy as np
+from sklearn.base import clone
+from sklearn.ensemble import HistGradientBoostingClassifier, IsolationForest
+from sklearn.metrics import accuracy_score
 from sklearn.preprocessing import LabelEncoder
-from sklearn.metrics import accuracy_score, classification_report
-from cleanlab.filter import find_label_issues
-from cleanlab.dataset import health_summary
 
+PROCESSED_PATH = os.path.join(os.path.dirname(__file__), "processed_data.pkl")
 
 
 def clean_data(X, y):
-    """
-    Sử dụng Cleanlab để tìm và loại bỏ các dòng dữ liệu lỗi nhãn hoặc nhiễu.
-    """
-    print(f"--- Đang làm sạch dữ liệu ---")
-    print(f"Shape gốc: X: {X.shape}, y: {y.shape}")
+    """Chuẩn hóa nhãn và loại bỏ giá trị lỗi NaN/Inf mà không dùng cleanlab gây méo phân phối."""
+    X_arr = np.asarray(X, dtype=float)
+    y_arr = np.asarray(y)
 
-    # 1. Chuẩn hóa nhãn về 0, 1, 2... (Bắt buộc cho Cleanlab)
+    finite_mask = np.all(np.isfinite(X_arr), axis=1) & np.isin(y_arr, [1, 2])
+    X_valid = X_arr[finite_mask]
+    y_valid = y_arr[finite_mask].astype(int)
+
     le = LabelEncoder()
-    y_encoded = le.fit_transform(y)
-    num_classes = len(le.classes_)
-    print(f"Số lượng lớp: {num_classes} ({le.classes_})")
+    y_encoded = le.fit_transform(y_valid)
+    return X_valid, y_encoded, le
 
-    # 2. Lấy xác suất dự đoán thông qua Cross-Validation
-    clf = RandomForestClassifier(n_estimators=100, random_state=42, n_jobs=-1)
-    pred_probs = cross_val_predict(clf, X, y_encoded, cv=5, method='predict_proba')
 
-    # 3. Tìm các chỉ số (index) dữ liệu lỗi
-    issue_indices = find_label_issues(
-        labels=y_encoded,
-        pred_probs=pred_probs,
-        return_indices_ranked_by='self_confidence', 
+def compute_time_decay_weights(n_samples, half_life_ratio=0.35):
+    """Tạo trọng số suy giảm theo hàm mũ: mẫu càng mới trọng số càng cao."""
+    if n_samples <= 0:
+        return np.array([], dtype=float)
+    half_life = max(1.0, n_samples * half_life_ratio)
+    ages = np.arange(n_samples - 1, -1, -1, dtype=float)
+    weights = np.exp(-np.log(2.0) * ages / half_life)
+    # Chuẩn hóa để mean = 1 giúp ổn định regularization của các model
+    return weights / np.mean(weights)
+
+
+def _fit_with_sample_weight(estimator, X_train, y_train, sample_weight):
+    if sample_weight is None:
+        estimator.fit(X_train, y_train)
+        return estimator
+
+    try:
+        if hasattr(estimator, "steps"):
+            last_step_name = estimator.steps[-1][0]
+            estimator.fit(X_train, y_train, **{f"{last_step_name}__sample_weight": sample_weight})
+        else:
+            estimator.fit(X_train, y_train, sample_weight=sample_weight)
+    except TypeError as exc:
+        if "sample_weight" not in str(exc):
+            raise
+        estimator.fit(X_train, y_train)
+    return estimator
+
+
+def get_beauty_model(X_clean, y_clean, model=None, half_life_ratio=0.35, return_metrics=False, refit_full=True):
+    """Đánh giá trung thực trên 20% cuối, sau đó refit đến sát dữ liệu mới nhất khi chạy live."""
+    n = len(X_clean)
+    train_end = max(1, int(n * 0.80))
+
+    X_train, y_train = X_clean[:train_end], y_clean[:train_end]
+    X_val, y_val = X_clean[train_end:], y_clean[train_end:]
+
+    base_template = (
+        HistGradientBoostingClassifier(
+            max_depth=4,
+            min_samples_leaf=50,
+            l2_regularization=1.0,
+            max_iter=150,
+            learning_rate=0.05,
+            random_state=42,
+        )
+        if model is None
+        else model
     )
 
-    print(f"Số lượng dòng nghi ngờ lỗi: {len(issue_indices)}")
+    clf_eval = clone(base_template)
+    weights_train = compute_time_decay_weights(len(X_train), half_life_ratio=half_life_ratio)
+    _fit_with_sample_weight(clf_eval, X_train, y_train, weights_train)
 
-    # 4. Lọc dữ liệu sạch
-    mask = np.ones(len(y_encoded), dtype=bool)
-    mask[issue_indices] = False
+    val_acc = 0.0
+    if len(X_val):
+        y_pred_val = clf_eval.predict(X_val)
+        val_acc = float(accuracy_score(y_val, y_pred_val))
+        print(f"Chronological recent-holdout accuracy: {val_acc * 100:.2f}%")
 
-    X_clean = X[mask]
-    y_clean_encoded = y_encoded[mask] 
+    if refit_full and n > train_end:
+        clf_final = clone(base_template)
+        weights_full = compute_time_decay_weights(n, half_life_ratio=half_life_ratio)
+        _fit_with_sample_weight(clf_final, X_clean, y_clean, weights_full)
+        X_for_iso = X_clean
+    else:
+        clf_final = clf_eval
+        X_for_iso = X_train
 
-    print(f"Kích thước sau khi lọc: {X_clean.shape}")
-    
-    # In báo cáo sức khỏe dữ liệu (Tùy chọn)
-    health_summary(y_encoded, pred_probs)
-    
-    return X_clean, y_clean_encoded, le
-
-def get_beauty_model(X_clean, y_clean, model = RandomForestClassifier(n_estimators=100, random_state=42, n_jobs=-1)):
-    """
-    Tách dữ liệu sạch và huấn luyện mô hình mới hoàn toàn.
-    """
-    # Tách Test 15%
-    X_temp, X_test, y_temp, y_test = train_test_split(
-        X_clean, y_clean, test_size=0.15, random_state=42, stratify=y_clean
-    )
-
-    # Tách Train 70% và Val 15% (0.1765 của 85% còn lại ~ 15% tổng)
-    X_train, X_val, y_train, y_val = train_test_split(
-        X_temp, y_temp, test_size=0.1765, random_state=42, stratify=y_temp
-    )
+    if return_metrics:
+        return clf_final, X_for_iso, val_acc
+    return clf_final, X_for_iso
 
 
-    # Khởi tạo mô hình mới (tránh dùng lại bộ nhớ mô hình cũ)
-    clf_final = model
-    clf_final.fit(X_train, y_train)
+def evaluate_new_data(new_row, model, iso_model, le, threshold=0.53, return_details=False):
+    """Kiểm tra inlier và ngưỡng xác suất; trả về nhãn gốc (không đảo nhãn)."""
+    if new_row is None:
+        return (None, 0.0) if return_details else None
 
-    # Đánh giá trên tập Test sạch
-    y_pred_test = clf_final.predict(X_test)
-    accuracy = accuracy_score(y_test, y_pred_test)
+    row = np.asarray(new_row, dtype=float).reshape(1, -1)
+    if not np.all(np.isfinite(row)):
+        return (None, 0.0) if return_details else None
 
-    print(f"accuracy: {accuracy * 100:.2f}%")
-
-    return clf_final, X_train
-
-def doidudoan(nhan): #[0,1]
-    if nhan == 1:
-        return 2 
-    return 1
-
-
-def evaluate_new_data(new_row, model, iso_model, le, threshold=0.6):
-    """
-    Đánh giá xem một dòng dữ liệu mới có đạt tiêu chuẩn 'vàng' để dự đoán hay không.
-    """
-    # Đảm bảo đầu vào là ma trận (1, 4)
-    row = np.array(new_row).reshape(1, -1)
-    
-    # 1. Kiểm tra Outlier (Sử dụng Isolation Forest đã fit trên X_train sạch)
-    # 1 là bình thường (Inlier), -1 là bất thường (Outlier)
-    is_outlier_signal = iso_model.predict(row)[0]
-    
-    # 2. Lấy xác suất dự đoán từ RandomForest
+    is_inlier = iso_model.predict(row)[0] == 1
     probs = model.predict_proba(row)[0]
-    max_prob = float(np.max(probs)) # Chuyển về float chuẩn
-    predicted_class_idx = np.argmax(probs)
-    
-    # Dịch ngược về nhãn gốc từ LabelEncoder
-    original_label = le.inverse_transform([predicted_class_idx])[0]
-    if is_outlier_signal == -1 or max_prob < threshold:
-        return None 
-    return int(doidudoan(original_label))
-    
-    # reasons = []
-    
-    # # Kiểm tra điều kiện 1: Phải nằm trong phân phối quen thuộc
-    # if is_outlier_signal == -1:
-    #     reasons.append("Outlier (Dữ liệu lạ)")
-    
-    # # Kiểm tra điều kiện 2: Độ tin cậy phải vượt ngưỡng (ví dụ 80%)
-    # if max_prob < threshold:
-    #     reasons.append(f"Confidence thấp ({max_prob*100:.1f}%)")
-        
-    # # CHỈ COI LÀ TỐT khi không có bất kỳ lý do loại bỏ nào
-    # is_good = len(reasons) == 0
-    
-    # return {
-    #     "is_good": is_good,
-    #     "label": int(doidudoan(original_label)), # Ép kiểu về int để an toàn cho JSON/Trading
-    #     "confidence": max_prob,
-    #     "reasons": reasons
-    # }
+    max_prob = float(np.max(probs))
+    predicted_class_idx = int(np.argmax(probs))
+    original_label = int(le.inverse_transform([predicted_class_idx])[0])
+
+    if not is_inlier or max_prob < threshold:
+        return (None, max_prob) if return_details else None
+
+    return (original_label, max_prob) if return_details else original_label
 
 
+def save_clean(data, path=PROCESSED_PATH):
+    joblib.dump(data, path)
 
 
-def save_clean(data):
-    joblib.dump(data, 'processed_data.pkl')
-def load_clean():
-    loaded_data = joblib.load('processed_data.pkl')
-    X_clean = loaded_data['X_clean']
-    y_clean = loaded_data['y_clean']
-    le = loaded_data['le']
-    return X_clean, y_clean, le
+def load_clean(path=PROCESSED_PATH):
+    loaded_data = joblib.load(path)
+    return loaded_data["X_clean"], loaded_data["y_clean"], loaded_data["le"]
+
+
+def load_clean_bundle(path=PROCESSED_PATH):
+    loaded_data = joblib.load(path)
+    return (
+        loaded_data["X_clean"],
+        loaded_data["y_clean"],
+        loaded_data["le"],
+        loaded_data.get("features"),
+    )

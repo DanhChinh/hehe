@@ -8,7 +8,6 @@ class PlayerManager {
     this._isPlay = false;
     this._playHistory = [];
     this._signal = "HOLD";
-    this._isReverse = false;
   }
 
   getProperty(prop) {
@@ -115,10 +114,8 @@ var system = new SystemManager();
 var managers = [player, system];
 
 loadAccessToken().then((token) => {
-  if (token) {
-    system._token = token;
-    system.updateUI("_token");
-  }
+  system._token = token || "";
+  system.updateUI("_token");
 });
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -158,6 +155,7 @@ function handleInputChange(input) {
   if (manager) {
     const val = input.type === "number" ? Number(input.value) : input.value;
     manager.setProperty(propName, val);
+    if (propName === "_token") setToken(val);
   }
   if (smallEl) {
     smallEl.innerText = formatNumber(input.value);
@@ -184,13 +182,9 @@ function handleToggleChange(checkbox) {
 
   if (propName === "_isPythonConnected") handlePythonConnected(isChecked);
   if (propName === "_isGameConnected") handleGameConnected(isChecked);
-  if (propName === "_isReverse"){
-    player.setProperty("_isReverse", isChecked);
-    system.socket_io.emit("toggle_reverse", { isReverse: isChecked });
-  }
   if (propName === "_isPlay"){
     player.setProperty("_isPlay", isChecked);
-    system.socket_io.emit("toggle_play", { isPlay: isChecked });
+    system.socket_io?.emit("toggle_play", { isPlay: isChecked });
   }
 }
 function handleGameConnected(isChecked) {
@@ -221,7 +215,7 @@ function handleGameConnected(isChecked) {
         record.progress.push(JSON.parse(JSON.stringify(mgs.bs)));
 
         if (record.progress.length === 30) {
-          system.socket_io.emit("predict", {
+          system.socket_io?.emit("predict", {
             sid: record.sid,
             progress: JSON.stringify(record.progress),
           });
@@ -234,13 +228,13 @@ function handleGameConnected(isChecked) {
         record.d1 = mgs.d1;
         record.d2 = mgs.d2;
         record.d3 = mgs.d3;
-        insertDatabase(JSON.parse(JSON.stringify(record)));
+        // insertDatabase(JSON.parse(JSON.stringify(record)));
         let rs = mgs.d1 + mgs.d2 + mgs.d3 > 10 ? 1 : 2;
         TradeTable.close(record.sid, rs);
         player.setProperty("_bet", 0);
 
         system.setProperty("_history", system.getProperty("_history") + rs);
-        system.socket_io.emit("check", {
+        system.socket_io?.emit("check", {
           sid: record.sid,
           rs: rs,
         });
@@ -317,17 +311,20 @@ function handleGameConnected(isChecked) {
 
 function handlePythonConnected(isChecked) {
   if (!isChecked) {
-    system.socket_io.close();
+    const socket = system.socket_io;
+    system.socket_io = undefined;
+    socket?.disconnect();
     return;
   }
   if (!system.socket_io) {
-    system.socket_io = io("http://localhost:5000");
+    const socket = io(window.location.origin);
+    system.socket_io = socket;
 
-    system.socket_io.on("connect", () => {
+    socket.on("connect", () => {
       system.setProperty("_isPythonConnected", true);
     });
 
-    system.socket_io.on("info", (msg) => {
+    socket.on("info", (msg) => {
       let sid = msg.sid;
       let data = msg.data;
       console.log(data)
@@ -354,20 +351,23 @@ function handlePythonConnected(isChecked) {
       if (!sid){
         return;
       }
-      data.forEach(
-        (d)=>{
-      sendMessageToGame(d.invest, sid, d.predict);
-      d.predict == 1
-        ? TradeTable.buy(sid, d.invest)
-        : TradeTable.sell(sid, d.invest);
-        }
-      )
+      data.forEach((d) => {
+        if (!d.isPlay || !d.invest || !d.predict) return;
+        sendMessageToGame(d.invest, sid, d.predict);
+        d.predict == 1
+          ? TradeTable.buy(sid, d.invest)
+          : TradeTable.sell(sid, d.invest);
+      });
 
     });
 
-    system.socket_io.on("disconnect", () => {
-      system.setProperty("_isPythonConnected", false);
+    socket.on("disconnect", () => {
+      if (system.socket_io === socket) {
+        system.setProperty("_isPythonConnected", false);
+      }
     });
+
   }
 }
+
 

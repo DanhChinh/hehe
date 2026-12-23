@@ -1,22 +1,58 @@
-﻿// ==========================================
+// ==========================================
 // 1. BIẾN TOÀN CỤC & HÀM HỖ TRỢ GIAO DIỆN
 // ==========================================
 let chartInstances = []; // Lưu danh sách các cặp biểu đồ đã tạo
+let overallMoneyChartInstance = null;
+
+// Màu tên model được xác định theo thứ tự, dùng chung giữa bảng và biểu đồ.
+const MODEL_COLORS = [
+    '#38bdf8', '#fb7185', '#34d399', '#fbbf24', '#a78bfa',
+    '#f97316', '#22d3ee', '#e879f9', '#a3e635', '#60a5fa'
+];
+
+function getModelColor(index) {
+    return MODEL_COLORS[index % MODEL_COLORS.length];
+}
+
+if (window.Chart) {
+    Chart.defaults.color = '#94a3b8';
+    Chart.defaults.borderColor = 'rgba(148, 163, 184, 0.12)';
+    Chart.defaults.font.family = "'Inter', -apple-system, BlinkMacSystemFont, sans-serif";
+}
+
+function darkChartOptions(showLegend = true) {
+    return {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+            legend: {
+                display: showLegend,
+                labels: { color: '#94a3b8', boxWidth: 10, font: { size: 10 } }
+            }
+        },
+        scales: {
+            x: {
+                ticks: { color: '#64748b', maxTicksLimit: 6, font: { size: 10 } },
+                grid: { color: 'rgba(148, 163, 184, 0.08)' }
+            },
+            y: {
+                ticks: { color: '#94a3b8', font: { size: 10 } },
+                grid: { color: 'rgba(148, 163, 184, 0.08)' }
+            }
+        }
+    };
+}
 
 /**
  * Hàm cập nhật màu viền Card khi trạng thái isPlay thay đổi
- * @param {number} index - Chỉ số phần tử
- * @param {boolean} isPlay - Trạng thái Play
  */
 function updateCardPlayStyle(index, isPlay) {
     const cardElement = document.getElementById(`cardMain_${index}`);
     if (cardElement) {
         if (isPlay) {
-            // Bật viền xanh lá đậm + viền 2px + hiệu ứng shadow
-            cardElement.classList.add('border', 'border-2', 'border-success', 'shadow');
+            cardElement.classList.add('card-active-play');
         } else {
-            // Trở về mặc định
-            cardElement.classList.remove('border', 'border-2', 'border-success', 'shadow');
+            cardElement.classList.remove('card-active-play');
         }
     }
 }
@@ -34,86 +70,32 @@ function ensureChartContainers(count) {
     if (currentCards.length < count) {
         for (let i = currentCards.length; i < count; i++) {
             const groupDiv = document.createElement('div');
-            groupDiv.className = 'chart-pair-group col-12 col-lg-4 mb-3';
+            groupDiv.className = 'chart-pair-group col-12 mb-3';
             groupDiv.innerHTML = `
-                <!-- Thanh tiêu đề & Nút Toggle -->
                 <div class="d-flex align-items-center justify-content-between mb-2">
-                    <h3 class="text-dark mb-0 fs-6 fw-bold">#000${i + 1}</h3>
-                    <button class="btn btn-sm btn-outline-primary py-0 px-2" type="button" onclick="toggleItemView(${i})" style="font-size: 11px;">
-                        <i class="fa-solid fa-right-left me-1"></i> Biểu đồ / Cài đặt
-                    </button>
+                    <h3 class="mb-0 fs-6 fw-bold mono"><span id="chartModelName_${i}">Model ${String(i + 1).padStart(2, '0')}</span> <span id="chartModelMeta_${i}" class="model-meta-pill"></span></h3>
                 </div>
 
-                <div id="chartsWrapper_${i}" class="row g-2 align-items-stretch">
-                    <!-- Khối 1: Cumulative Line Chart -->
-                    <div class="col-12" id="block1_${i}">
-                        <!-- ID cardMain_${i} phục vụ việc tô màu viền xanh -->
-                        <div id="cardMain_${i}" class="card h-100 p-2 shadow-sm transition-all">
-                            <h2 class="chart-title mb-1" style="font-size: 13px;">Cumulative Line Chart</h2>
-                            <div class="chart-container position-relative" style="height: 220px;">
-                                <canvas id="gameChart_${i}"></canvas>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Cụm Khối 2 & 3: Volatility Chart & Settings -->
-                    <div class="col-12 d-none" id="block2and3_${i}">
-                        <div class="row g-2 h-100">
-                            <!-- Volatility Chart (9/12) -->
-                            <div class="col-9">
-                                <div class="card h-100 p-2 shadow-sm">
-                                    <h2 class="chart-title mb-1" style="font-size: 13px;">Volatility Chart</h2>
-                                    <div class="chart-container position-relative" style="height: 220px;">
-                                        <canvas id="rawScoreChart_${i}"></canvas>
-                                    </div>
+                <section class="model-chart-section" aria-label="Biểu đồ model ${i + 1}">
+                    <div id="chartsWrapper_${i}" class="row g-2 align-items-stretch">
+                        <div class="col-12" id="block1_${i}">
+                            <div id="cardMain_${i}" class="card h-100 p-2">
+                                <h2 class="chart-title mb-1">Cumulative Line Chart</h2>
+                                <div class="chart-container position-relative">
+                                    <canvas id="gameChart_${i}"></canvas>
                                 </div>
                             </div>
-
-                            <!-- Settings (3/12) -->
-                            <div class="col-3">
-                                <div class="card h-100 p-2 shadow-sm d-flex flex-column justify-content-between" style="font-size: 11px;">
-                                    <div>
-                                        <!-- Inputs: tp, sl, volume, invest -->
-                                        <div class="mb-1">
-                                            <label class="form-label mb-0" style="font-size: 10px;">TP:</label>
-                                            <input type="number" id="input_tp_${i}" class="form-control form-control-sm py-0 px-1" style="font-size: 11px;"
-                                                onchange="set_property(${i}, 'tp', +this.value)">
-                                        </div>
-                                        <div class="mb-1">
-                                            <label class="form-label mb-0" style="font-size: 10px;">SL:</label>
-                                            <input type="number" id="input_sl_${i}" class="form-control form-control-sm py-0 px-1" style="font-size: 11px;"
-                                                onchange="set_property(${i}, 'sl', +this.value)">
-                                        </div>
-                                        <div class="mb-1">
-                                            <label class="form-label mb-0" style="font-size: 10px;">Volume:</label>
-                                            <input type="number" id="input_volume_${i}" class="form-control form-control-sm py-0 px-1" style="font-size: 11px;"
-                                                onchange="set_property(${i}, 'volume', +this.value)">
-                                        </div>
-                                        <div class="mb-1">
-                                            <input type="text" id="input_invest_${i}" class="form-control form-control-sm py-0 px-1" style="font-size: 11px;"
-                                                onchange="set_property(${i}, 'invest', +this.value)" disabled>
-                                        </div>
-                                    </div>
-
-                                    <!-- Checkboxes / Switches -->
-                                    <div class="mt-1 pt-1 border-top d-flex flex-column gap-1">
-                                        <div class="form-check form-switch mb-0">
-                                            <input class="form-check-input" type="checkbox" role="switch" id="isPlay_${i}"
-                                                onchange="set_property(${i}, 'isPlay', this.checked)">
-                                            <label class="form-check-label" for="isPlay_${i}">Play</label>
-                                        </div>
-                                        <div class="form-check form-switch mb-0">
-                                            <input class="form-check-input" type="checkbox" role="switch" id="isReverse_${i}"
-                                                onchange="set_property(${i}, 'isReverse', this.checked)">
-                                            <label class="form-check-label" for="isReverse_${i}">Rev</label>
-                                        </div>
-                                    </div>
+                        </div>
+                        <div class="col-12" id="block2and3_${i}">
+                            <div class="card h-100 p-2">
+                                <h2 class="chart-title mb-1">Equity Curve (Gold)</h2>
+                                <div class="chart-container position-relative">
+                                    <canvas id="rawScoreChart_${i}"></canvas>
                                 </div>
                             </div>
                         </div>
                     </div>
-
-                </div>
+                </section>
             `;
             wrapper.appendChild(groupDiv);
         }
@@ -126,12 +108,20 @@ function ensureChartContainers(count) {
 function renderMultipleCharts(dataArray) {
     if (!Array.isArray(dataArray) || dataArray.length === 0) return;
 
+    renderOverallTradingSummary(dataArray);
+
     // Đảm bảo giao diện HTML có đủ số lượng canvas và form tương ứng với kích thước mảng
     ensureChartContainers(dataArray.length);
+    renderModelManagementTable(dataArray);
 
     // Duyệt qua từng phần tử trong mảng dữ liệu trả về từ server
     dataArray.forEach((item, index) => {
         const historyTm = item.history_tm || [];
+        const chartName = document.getElementById(`chartModelName_${index}`);
+        const chartMeta = document.getElementById(`chartModelMeta_${index}`);
+        if (chartName) chartName.textContent = item.name || `Model ${String(index + 1).padStart(2, '0')}`;
+        if (chartName) chartName.style.color = getModelColor(index);
+        if (chartMeta) chartMeta.textContent = `${item.horizon || ''}${item.valAccuracy !== undefined ? ` · ${(Number(item.valAccuracy) * 100).toFixed(1)}%` : ''}`;
         const historyMm = item.history_mm || [];
         
         const labels = historyTm.map((_, i) => i + 1);
@@ -147,21 +137,6 @@ function renderMultipleCharts(dataArray) {
         });
 
         // --- ĐỔ DỮ LIỆU VÀO CÁC FORM CONTROLS BẰNG ID ĐỂ TRÁNH NHẦM LẪN ---
-        const inputTp = document.getElementById(`input_tp_${index}`);
-        const inputSl = document.getElementById(`input_sl_${index}`);
-        const inputVol = document.getElementById(`input_volume_${index}`);
-        const inputInv = document.getElementById(`input_invest_${index}`);
-        const chkPlay = document.getElementById(`isPlay_${index}`);
-        const chkReverse = document.getElementById(`isReverse_${index}`);
-
-        if (inputTp && document.activeElement !== inputTp) inputTp.value = item.tp ?? '';
-        if (inputSl && document.activeElement !== inputSl) inputSl.value = item.sl ?? '';
-        if (inputVol && document.activeElement !== inputVol) inputVol.value = item.volume ?? '';
-        if (inputInv && document.activeElement !== inputInv) inputInv.value = item.invest ?? '';
-        
-        if (chkPlay) chkPlay.checked = !!item.isPlay;
-        if (chkReverse) chkReverse.checked = !!item.isReverse;
-
         // Tô màu viền Card dựa theo giá trị isPlay từ Server đổ xuống
         updateCardPlayStyle(index, !!item.isPlay);
 
@@ -176,12 +151,12 @@ function renderMultipleCharts(dataArray) {
                 data: {
                     labels: labels,
                     datasets: [
-                        { label: 'Cumsum', data: historyTm, borderColor: 'rgb(59, 130, 246)', borderWidth: 2, fill: true, backgroundColor: 'rgba(59, 130, 246, 0.08)', tension: 0.3 },
-                        { label: '+2σ', data: upper2Sigma, borderColor: 'rgba(34, 197, 94, 0.8)', borderWidth: 1.5, pointRadius: 0, fill: false },
-                        { label: '-2σ', data: lower2Sigma, borderColor: 'rgba(239, 68, 68, 0.8)', borderWidth: 1.5, pointRadius: 0, fill: false }
+                        { label: 'Cumsum', data: historyTm, borderColor: '#38bdf8', borderWidth: 2, pointRadius: 0, fill: true, backgroundColor: 'rgba(56, 189, 248, 0.12)', tension: 0.3 },
+                        { label: '+2σ', data: upper2Sigma, borderColor: 'rgba(16, 185, 129, 0.75)', borderWidth: 1.2, borderDash: [4, 4], pointRadius: 0, fill: false },
+                        { label: '-2σ', data: lower2Sigma, borderColor: 'rgba(244, 63, 94, 0.75)', borderWidth: 1.2, borderDash: [4, 4], pointRadius: 0, fill: false }
                     ]
                 },
-                options: { responsive: true, maintainAspectRatio: false }
+                options: darkChartOptions(true)
             });
 
             const mmChart = new Chart(ctx2, {
@@ -189,16 +164,17 @@ function renderMultipleCharts(dataArray) {
                 data: {
                     labels: labels,
                     datasets: [{
-                        label: 'mm',
+                        label: 'Gold',
                         data: historyMm,
-                        borderColor: 'rgb(168, 85, 247)',
+                        borderColor: '#a78bfa',
                         borderWidth: 2,
+                        pointRadius: 0,
                         fill: true,
-                        backgroundColor: 'rgba(168, 85, 247, 0.1)',
+                        backgroundColor: 'rgba(167, 139, 250, 0.14)',
                         tension: 0.3
                     }]
                 },
-                options: { responsive: true, maintainAspectRatio: false }
+                options: darkChartOptions(false)
             });
 
             // Lưu instance lại để lần sau chỉ update thay vì tạo mới
@@ -223,6 +199,37 @@ function renderMultipleCharts(dataArray) {
     });
 }
 
+function renderModelManagementTable(data) {
+    const tbody = document.getElementById('modelManagementBody');
+    if (!tbody) return;
+    const active = document.activeElement;
+    const focusKey = active?.dataset?.focusKey;
+    const focusStart = active?.selectionStart;
+    tbody.innerHTML = data.map((item, i) => `
+        <tr>
+            <td class="mono">${i + 1}</td><td><strong id="modelName_${i}" style="color: ${getModelColor(i)}">${item.name || `Model ${i + 1}`}</strong><small class="d-block model-meta-pill" id="modelMeta_${i}"></small></td>
+            <td><input type="number" data-focus-key="tp-${i}" value="${item.tp ?? 50}" onchange="set_property(${i}, 'tp', +this.value)"></td>
+            <td><input type="number" data-focus-key="sl-${i}" value="${item.sl ?? -50}" onchange="set_property(${i}, 'sl', +this.value)"></td>
+            <td><input type="number" data-focus-key="volume-${i}" value="${item.volume ?? 1000}" onchange="set_property(${i}, 'volume', +this.value)"></td>
+            <td class="mono">${item.invest ?? 0}</td>
+            <td><select onchange="set_property(${i}, 'moneyManagementMethod', this.value)">
+            <option value="fixed_fraction" ${item.moneyManagementMethod === 'fixed_fraction' ? 'selected' : ''}>2%</option>
+                <option value="fractional_kelly" ${item.moneyManagementMethod === 'fractional_kelly' ? 'selected' : ''}>Kelly</option>
+                <option value="mean_reversion_50" ${item.moneyManagementMethod === 'mean_reversion_50' ? 'selected' : ''}>Theo độ lệch 50%</option>
+                <option value="contrarian_50" ${item.moneyManagementMethod === 'contrarian_50' ? 'selected' : ''}>Contrarian</option>
+                <option value="fixed_amount" ${item.moneyManagementMethod === 'fixed_amount' ? 'selected' : ''}>1 gold</option>
+            </select></td>
+            <td><input type="checkbox" ${item.isPlay ? 'checked' : ''} onchange="set_property(${i}, 'isPlay', this.checked)"></td>
+            <td><input type="checkbox" ${item.autoPlay ? 'checked' : ''} onchange="set_property(${i}, 'autoPlay', this.checked)"></td>
+            <td><input type="checkbox" ${item.isReverse ? 'checked' : ''} onchange="set_property(${i}, 'isReverse', this.checked)"></td>
+            <td class="mono model-performance">${((item.fullAccuracy ?? 0.5) * 100).toFixed(1)}% <small>30: ${((item.recentAccuracy ?? 0.5) * 100).toFixed(1)}%</small></td>
+        </tr>`).join('');
+    if (focusKey) {
+        const next = tbody.querySelector(`[data-focus-key="${focusKey}"]`);
+        if (next) { next.focus(); if (focusStart !== null) next.setSelectionRange?.(focusStart, focusStart); }
+    }
+}
+
 // ==========================================
 // 3. GỬI SỰ KIỆN LÊN SERVER QUA SOCKET.IO
 // ==========================================
@@ -238,3 +245,80 @@ function set_property(idx, prop, val) {
         system.socket_io.emit("set_property", { idx, prop, val });
     }
 }
+
+/**
+ * Hàm tổng hợp P&L, Gold, số model Play cùng lịch sử tiền của tất cả model.
+ * @param {Array} dataArray - Mảng dữ liệu từ server
+ */
+function renderOverallTradingSummary(dataArray) {
+    if (!Array.isArray(dataArray) || dataArray.length === 0) return;
+
+    const modelCount = dataArray.length;
+    const activeCount = dataArray.filter((item) => !!item.isPlay).length;
+    const totalGold = dataArray.reduce((sum, item) => sum + Number(item.gold || 0), 0);
+    const baseGold = modelCount * 100;
+    const totalPnl = totalGold - baseGold;
+    const predictionTotal = dataArray.reduce((sum, item) => {
+        const history = item.history_tm || [];
+        return sum + Number(history.length ? history[history.length - 1] : 0);
+    }, 0);
+
+    const maxLength = Math.max(...dataArray.map((item) => (item.history_mm || []).length));
+    const pnlHistory = [];
+    for (let i = 0; i < maxLength; i++) {
+        let combinedGold = 0;
+        dataArray.forEach((item) => {
+            const history = item.history_mm || [];
+            combinedGold += Number(history[Math.min(i, history.length - 1)] || 100);
+        });
+        pnlHistory.push(combinedGold - baseGold);
+    }
+
+    const pnlEl = document.getElementById('overall_pnl');
+    const goldEl = document.getElementById('overall_gold');
+    const predictionEl = document.getElementById('overall_prediction');
+    const countEl = document.getElementById('overall_model_count');
+
+    if (pnlEl) {
+        pnlEl.textContent = `${totalPnl >= 0 ? '+' : ''}${formatNumber(totalPnl)}`;
+        pnlEl.style.color = totalPnl >= 0 ? '#10b981' : '#f43f5e';
+    }
+    if (goldEl) goldEl.textContent = formatNumber(totalGold);
+    if (predictionEl) {
+        predictionEl.textContent = `${predictionTotal >= 0 ? '+' : ''}${formatNumber(predictionTotal)}`;
+        predictionEl.style.color = predictionTotal >= 0 ? '#10b981' : '#f43f5e';
+    }
+    if (countEl) countEl.textContent = `${activeCount}/${modelCount} đang Play`;
+
+    const canvas = document.getElementById('overallPnlChart');
+    if (!canvas) return;
+
+    const labels = pnlHistory.map((_, i) => i + 1);
+    if (!overallMoneyChartInstance) {
+        overallMoneyChartInstance = new Chart(canvas.getContext('2d'), {
+            type: 'line',
+            data: {
+                labels,
+                datasets: [{
+                    label: 'P&L tổng',
+                    data: pnlHistory,
+                    borderColor: totalPnl >= 0 ? '#10b981' : '#f43f5e',
+                    backgroundColor: totalPnl >= 0 ? 'rgba(16, 185, 129, 0.14)' : 'rgba(244, 63, 94, 0.14)',
+                    borderWidth: 2,
+                    pointRadius: 0,
+                    fill: true,
+                    tension: 0.25
+                }]
+            },
+            options: darkChartOptions(false)
+        });
+    } else {
+        const dataset = overallMoneyChartInstance.data.datasets[0];
+        overallMoneyChartInstance.data.labels = labels;
+        dataset.data = pnlHistory;
+        dataset.borderColor = totalPnl >= 0 ? '#10b981' : '#f43f5e';
+        dataset.backgroundColor = totalPnl >= 0 ? 'rgba(16, 185, 129, 0.14)' : 'rgba(244, 63, 94, 0.14)';
+        overallMoneyChartInstance.update();
+    }
+}
+
